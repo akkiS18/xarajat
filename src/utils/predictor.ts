@@ -1,18 +1,53 @@
 import { DateTime } from 'luxon';
 
 /**
- * Bugungi harajat limitning necha foizini tashkil qilganini hisoblab emoji qaytaradi
+ * Matndagi pul miqdorini tahlil qilib songa o'zgartiradi (Masalan: "50k", "2.5m", "10mln")
+ */
+export function parseCurrency(text: string): number | null {
+    // Hammasini kichkina qilib, bo'shliqlarni olib tashlaymiz
+    const clean = text.toLowerCase().replace(/\s/g, '');
+    
+    // Raqamlar va nuqta/vergul larni ushlaymiz, va harf qismini ajratamiz
+    const match = clean.match(/^([\d.,]+)(k|m|mln|ming| million)?$/);
+    if (!match) return null;
+
+    let num = parseFloat(match[1].replace(/,/g, '.'));
+    if (isNaN(num)) return null;
+
+    const suffix = match[2];
+    if (suffix === 'k' || suffix === 'ming') {
+        num *= 1000;
+    } else if (suffix === 'm' || suffix === 'mln' || suffix === 'million') {
+        num *= 1000000;
+    }
+
+    return num;
+}
+
+/**
+ * Bugungi harajat limitning necha foizini tashkil qilganini hisoblab emoji progress bar chizadi
  * @param spent_total shu oygacha sarflangan summa
  * @param monthly_limit oylik limit
- * @returns emoji indikator
+ * @returns progress bar strika
  */
 export function getProgressIndicator(spent_total: number, monthly_limit: number): string {
-    if (monthly_limit <= 0) return '🟢';
-    const percentage = (spent_total / monthly_limit) * 100;
+    if (monthly_limit <= 0) return '[🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩] 0%';
     
-    if (percentage >= 75) return '🔴';
-    if (percentage >= 50) return '🟡';
-    return '🟢';
+    let percentage = (spent_total / monthly_limit) * 100;
+    if (percentage > 100) percentage = 100;
+    if (percentage < 0) percentage = 0;
+
+    const totalBlocks = 10;
+    const filledBlocks = Math.round((percentage / 100) * totalBlocks);
+    const emptyBlocks = totalBlocks - filledBlocks;
+
+    let color = '🟩'; // Yashil (Yaxshi)
+    if (percentage >= 80) color = '🟥'; // Qizil (Xavf)
+    else if (percentage >= 50) color = '🟨'; // Sariq (Ogohlantirish)
+
+    const bar = color.repeat(filledBlocks) + '⬜'.repeat(emptyBlocks);
+    
+    return `[${bar}] ${percentage.toFixed(1)}%`;
 }
 
 /**

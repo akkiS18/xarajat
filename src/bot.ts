@@ -1,6 +1,6 @@
 import { Telegraf, Context, Markup } from 'telegraf';
 import { db } from './db/database';
-import { generateAdvice, getMonthStats, getProgressIndicator, calculatePrediction } from './utils/predictor';
+import { generateAdvice, getMonthStats, getProgressIndicator, calculatePrediction, parseCurrency } from './utils/predictor';
 import { startCronJobs } from './services/cron';
 import { startWebhookServer } from './services/webhook';
 import dotenv from 'dotenv';
@@ -64,20 +64,20 @@ bot.hears('📊 Statistika', (ctx) => {
 bot.hears('⚙️ Limitni o\'zgartirish', (ctx) => {
     const userId = ctx.from.id;
     userState.set(userId, 'AWAITING_LIMIT');
-    ctx.reply("Yangi oylik limitingiz qancha bo'lishini xohlaysiz? O'zgartirish uchun raqam formatida kiriting (Masalan: 5000000):", Markup.removeKeyboard());
+    ctx.reply("Yangi oylik limitingiz qancha bo'lishini xohlaysiz? O'zgartirish uchun raqam formatida kiriting (Masalan: 5000000):");
 });
 
 bot.hears('💰 Qoldiqni kiritish', (ctx) => {
-    ctx.reply("Bugungi qolgan qoldiq summangizni raqam formatida kiriting (Masalan: 4500000):", Markup.removeKeyboard());
+    ctx.reply("Bugungi qolgan qoldiq summangizni raqam formatida kiriting (Masalan: 4500000):");
 });
 
 bot.on('text', (ctx) => {
     const userId = ctx.from.id;
     const text = ctx.message.text.trim().replace(/\s/g, ''); // Bosh joylarni olib tashlaymiz
-    const val = parseInt(text, 10);
+    const val = parseCurrency(text);
     
-    if (isNaN(val) || val < 0) {
-        return ctx.reply("Iltimos, faqat musbat raqam kiriting.");
+    if (val === null || val < 0) {
+        return ctx.reply("Iltimos, to'g'ri raqam kiriting (Masalan: 50k, 2.5m, 150000).");
     }
 
     const state = userState.get(userId) || 'NONE';
@@ -106,26 +106,29 @@ bot.on('text', (ctx) => {
         // Foydalanuvchi "har safar kiritilganda eskini yo'q qilib yangisini qo'yish kerak" degani uchun 
         // bugungi sana uchun balance ni yangilaymiz bo'ldi. Jami sarfni doim (limit - hozirgi qoldiq) deb bilamiz.
         db.get("SELECT * FROM history WHERE user_id = ? AND date = ?", [userId, stats.today_date_str], (err, todayRow) => {
-            if (todayRow) {
+            const tr = todayRow as {balance: number} | undefined;
+            const previous_balance = tr ? tr.balance : current_balance; // Kiritishdan oldingi qoldiq
+
+            if (tr) {
                 db.run("UPDATE history SET balance = ?, spent_today = 0 WHERE user_id = ? AND date = ?", 
                     [current_balance, userId, stats.today_date_str], () => {
-                        sendStatsAfterUpdate(ctx, userId, userRow as any);
+                        sendStatsAfterUpdate(ctx, userId, userRow as any, previous_balance);
                 });
             } else {
                 db.run("INSERT INTO history (user_id, balance, spent_today, date) VALUES (?, ?, 0, ?)", 
                     [userId, current_balance, stats.today_date_str], () => {
-                        sendStatsAfterUpdate(ctx, userId, userRow as any);
+                        sendStatsAfterUpdate(ctx, userId, userRow as any, previous_balance);
                 });
             }
         });
     });
 });
 
-function sendStatsAfterUpdate(ctx: Context, userId: number, userRow: {monthly_limit: number, currency: string, time_zone: string}) {
-    sendStats(ctx, userId, userRow);
+function sendStatsAfterUpdate(ctx: Context, userId: number, userRow: {monthly_limit: number, currency: string, time_zone: string}, previous_balance?: number) {
+    sendStats(ctx, userId, userRow, previous_balance);
 }
 
-function sendStats(ctx: Context, userId: number, userRowPassed?: any) {
+function sendStats(ctx: Context, userId: number, userRowPassed?: any, previous_balance?: number) {
     db.get("SELECT * FROM users WHERE id = ?", [userId], (err, fetchedUserRow) => {
         const userRow = userRowPassed || fetchedUserRow;
         if (!userRow) return ctx.reply("Siz hali limitni belgilamagansiz. Iltimos /start ni bosing.");
@@ -158,12 +161,33 @@ function sendStats(ctx: Context, userId: number, userRowPassed?: any) {
             ctx.reply(msg, { 
                 parse_mode: 'HTML',
                 ...mainMenuKeyboard
+            }).then(() => {
+                // Xato kiritilganda qaytarish imkoni uchun inline tugma alohida xabarda jo'natiladi
+                // (Chunki bitta xabarda ham Keyboard ham InlineKeyboard yig'ilmaydi)
+                if (previous_balance !== undefined) {
+                    ctx.reply("Mabodo xato yozib yuborgan bo'lsangiz:", Markup.inlineKeyboard([
+                        Markup.button.callback('↩️ Xato yozdim (Bekor qilish)', `undo_${previous_balance}`)
+                    ])).catch(() => {});
+                }
             });
         });
     });
 }
 
-// Action handlers o'chirildi, chunki endi Reply Keyboard ishlatilyapti.
+bot.action(/^undo_(\d+)$/, (ctx) => {
+    const userId = ctx.from?.id;
+    if (!userId) return;
+    const previous_balance = parseInt(ctx.match[1], 10);
+    const stats = getMonthStats();
+
+    db.run("UPDATE history SET balance = ? WHERE user_id = ? AND date = ?", 
+        [previous_balance, userId, stats.today_date_str], () => {
+            ctx.answerCbQuery("✅ Bekor qilindi. Oldingi qoldiq tiklandi!");
+            // delete message or edit it to simple text
+            ctx.editMessageText("<i>Bekor qilindi. Oldingi qoldig'ingiz tiklandi.</i>", { parse_mode: 'HTML' }).catch(() => {});
+            sendStats(ctx as any, userId);
+    });
+});
 
 // Global xatoliklarni ushlash
 bot.catch((err, ctx) => {
